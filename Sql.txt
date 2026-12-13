@@ -1,0 +1,1111 @@
+/*==============================================================================
+  PROJECT DEPI - E-COMMERCE (OLIST) DASHBOARD | SQL SERVER
+
+  FULL SCRIPT
+  -----------
+  PART 0 : Setup tables, sample data (only if Customers is empty),
+           Date dimension and helper view.
+  PART 1 : Dashboard queries.
+  PART 2 : SQL practice extras.
+
+  IMPORTANT
+  ---------
+  This script uses the DimDate 
+      [Date], [Year], [Month Number], [Month], [Year-Month],
+      [Quarter Number], [Quarter], [MonthStart]
+
+  It assumes that the database DEPI already exists.
+  Existing tables are not dropped. Sample rows are inserted only when
+  dbo.Customers is empty, so they will not be mixed with an existing dataset.
+
+  KPI DEFINITIONS
+  ---------------
+  Total Orders          = COUNT of distinct order_id
+  Delivered Orders     = orders with order_status = 'delivered'
+  Late Orders          = delivered after estimated delivery date
+  Late Delivery Rate   = Late Orders / Delivered Orders
+  Delivery Days        = purchase date to delivered date
+  Delay Days           = estimated date to delivered date (late only)
+  Total Revenue        = SUM(payment_value) from Payments
+  Total Item Value     = price + freight_value (OrderItems)
+==============================================================================*/
+
+USE DEPI;
+GO
+
+/*==============================================================================
+  PART 0 : SETUP
+==============================================================================*/
+
+/*------------------------------------------------------------------------------
+  0.1 PARENT TABLES
+------------------------------------------------------------------------------
+
+IF OBJECT_ID('dbo.Customers', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.Customers (
+        customer_id              NVARCHAR(50) PRIMARY KEY,
+        customer_unique_id       NVARCHAR(50) NOT NULL,
+        customer_zip_code_prefix INT,
+        customer_city            NVARCHAR(100),
+        customer_state           CHAR(2)
+    );
+END;
+GO
+
+IF OBJECT_ID('dbo.Sellers', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.Sellers (
+        seller_id              NVARCHAR(50) PRIMARY KEY,
+        seller_zip_code_prefix INT,
+        seller_city            NVARCHAR(100),
+        seller_state           CHAR(2)
+    );
+END;
+GO
+
+IF OBJECT_ID('dbo.CategoryTranslation', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.CategoryTranslation (
+        product_category_name         NVARCHAR(100) PRIMARY KEY,
+        product_category_name_english NVARCHAR(100)
+    );
+END;
+GO
+
+IF OBJECT_ID('dbo.Products', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.Products (
+        product_id            NVARCHAR(50) PRIMARY KEY,
+        product_category_name NVARCHAR(100),
+        product_weight_g      INT
+    );
+END;
+GO
+
+IF OBJECT_ID('dbo.StateMapping', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.StateMapping (
+        state_code CHAR(2) PRIMARY KEY,
+        state_name NVARCHAR(50)
+    );
+END;
+GO
+
+/*------------------------------------------------------------------------------
+  0.2 DATE DIMENSION
+
+  Column names intentionally match the existing DimDate table in your screenshot.
+  If dbo.DimDate already exists, this section leaves it untouched.
+------------------------------------------------------------------------------*/
+
+IF OBJECT_ID('dbo.DimDate', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.DimDate (
+        [Date]          DATE PRIMARY KEY,
+        [Year]          INT,
+        [Month Number]  INT,
+        [Month]         NVARCHAR(20),
+        [Year-Month]    CHAR(7),
+        [Quarter Number] INT,
+        [Quarter]       CHAR(2),
+        MonthStart      DATE
+    );
+END;
+GO
+
+/*------------------------------------------------------------------------------
+  0.3 FACT TABLES
+------------------------------------------------------------------------------*/
+
+IF OBJECT_ID('dbo.Orders', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.Orders (
+        order_id                      NVARCHAR(50) PRIMARY KEY,
+        customer_id                   NVARCHAR(50) NOT NULL,
+        order_status                  NVARCHAR(20),
+        order_purchase_timestamp      DATETIME,
+        order_approved_at             DATETIME,
+        order_delivered_carrier_date  DATETIME,
+        order_delivered_customer_date DATETIME,
+        order_estimated_delivery_date DATETIME,
+        CONSTRAINT FK_Orders_Customers
+            FOREIGN KEY (customer_id) REFERENCES dbo.Customers(customer_id)
+    );
+END;
+GO
+
+IF OBJECT_ID('dbo.OrderItems', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.OrderItems (
+        order_id      NVARCHAR(50) NOT NULL,
+        order_item_id INT NOT NULL,
+        product_id    NVARCHAR(50) NOT NULL,
+        seller_id     NVARCHAR(50) NOT NULL,
+        price         DECIMAL(18,2),
+        freight_value DECIMAL(18,2),
+        CONSTRAINT PK_OrderItems PRIMARY KEY (order_id, order_item_id),
+        CONSTRAINT FK_OrderItems_Orders
+            FOREIGN KEY (order_id) REFERENCES dbo.Orders(order_id),
+        CONSTRAINT FK_OrderItems_Products
+            FOREIGN KEY (product_id) REFERENCES dbo.Products(product_id),
+        CONSTRAINT FK_OrderItems_Sellers
+            FOREIGN KEY (seller_id) REFERENCES dbo.Sellers(seller_id)
+    );
+END;
+GO
+
+IF OBJECT_ID('dbo.Payments', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.Payments (
+        order_id             NVARCHAR(50) NOT NULL,
+        payment_sequential   INT NOT NULL,
+        payment_type         NVARCHAR(30),
+        payment_installments INT,
+        payment_value        DECIMAL(18,2),
+        CONSTRAINT PK_Payments PRIMARY KEY (order_id, payment_sequential),
+        CONSTRAINT FK_Payments_Orders
+            FOREIGN KEY (order_id) REFERENCES dbo.Orders(order_id)
+    );
+END;
+GO
+
+IF OBJECT_ID('dbo.Reviews', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.Reviews (
+        review_id    NVARCHAR(50) NOT NULL,
+        order_id     NVARCHAR(50) NOT NULL,
+        review_score INT,
+        CONSTRAINT PK_Reviews PRIMARY KEY (review_id, order_id),
+        CONSTRAINT FK_Reviews_Orders
+            FOREIGN KEY (order_id) REFERENCES dbo.Orders(order_id)
+    );
+END;
+GO
+
+/*------------------------------------------------------------------------------
+  0.4 SAMPLE DATA
+
+  Sample data is inserted only if Customers is empty.
+  If you already loaded the real Olist data, this block will be skipped.
+------------------------------------------------------------------------------*/
+
+IF NOT EXISTS (SELECT 1 FROM dbo.Customers)
+BEGIN
+    INSERT INTO dbo.StateMapping (state_code, state_name) VALUES
+        ('SP', 'Sao Paulo'),
+        ('RJ', 'Rio de Janeiro'),
+        ('MG', 'Minas Gerais'),
+        ('BA', 'Bahia');
+
+    INSERT INTO dbo.Customers
+        (customer_id, customer_unique_id, customer_zip_code_prefix, customer_city, customer_state)
+    VALUES
+        ('c1', 'u1', 1000, 'sao paulo',      'SP'),
+        ('c2', 'u2', 2000, 'rio de janeiro', 'RJ'),
+        ('c3', 'u3', 3000, 'belo horizonte', 'MG'),
+        ('c4', 'u4', 1001, 'campinas',       'SP'),
+        ('c5', 'u1', 1000, 'sao paulo',      'SP');
+
+    INSERT INTO dbo.Sellers
+        (seller_id, seller_zip_code_prefix, seller_city, seller_state)
+    VALUES
+        ('s1', 1100, 'sao paulo',      'SP'),
+        ('s2', 2100, 'rio de janeiro', 'RJ'),
+        ('s3', 3100, 'salvador',       'BA');
+
+    INSERT INTO dbo.CategoryTranslation
+        (product_category_name, product_category_name_english)
+    VALUES
+        ('beleza_saude',    'health_beauty'),
+        ('informatica',     'computers'),
+        ('cama_mesa_banho', 'bed_bath_table');
+
+    INSERT INTO dbo.Products
+        (product_id, product_category_name, product_weight_g)
+    VALUES
+        ('p1', 'beleza_saude',     500),
+        ('p2', 'informatica',     1200),
+        ('p3', 'cama_mesa_banho',  900),
+        ('p4', NULL,               300);
+
+    INSERT INTO dbo.Orders (
+        order_id, customer_id, order_status, order_purchase_timestamp,
+        order_approved_at, order_delivered_carrier_date,
+        order_delivered_customer_date, order_estimated_delivery_date
+    )
+    VALUES
+        ('o1', 'c1', 'delivered', '2017-01-10', '2017-01-10', '2017-01-12', '2017-01-18', '2017-01-25'),
+        ('o2', 'c2', 'delivered', '2017-02-05', '2017-02-05', '2017-02-07', '2017-02-20', '2017-02-15'),
+        ('o3', 'c3', 'canceled',  '2017-03-01', '2017-03-01', NULL,         NULL,         '2017-03-20'),
+        ('o4', 'c4', 'delivered', '2018-03-01', '2018-03-01', '2018-03-02', '2018-03-05', '2018-03-10'),
+        ('o5', 'c5', 'delivered', '2018-04-02', '2018-04-02', '2018-04-04', '2018-04-30', '2018-04-12');
+
+    INSERT INTO dbo.OrderItems
+        (order_id, order_item_id, product_id, seller_id, price, freight_value)
+    VALUES
+        ('o1', 1, 'p1', 's1', 100.00, 10.00),
+        ('o2', 1, 'p2', 's2', 250.00, 25.00),
+        ('o3', 1, 'p3', 's3',  80.00,  8.00),
+        ('o4', 1, 'p1', 's1', 120.00, 12.00),
+        ('o4', 2, 'p3', 's1',  60.00,  6.00),
+        ('o5', 1, 'p2', 's3', 300.00, 30.00);
+
+    INSERT INTO dbo.Payments
+        (order_id, payment_sequential, payment_type, payment_installments, payment_value)
+    VALUES
+        ('o1', 1, 'credit_card', 3, 110.00),
+        ('o2', 1, 'boleto',      1, 275.00),
+        ('o3', 1, 'credit_card', 1,  88.00),
+        ('o4', 1, 'credit_card', 2, 100.00),
+        ('o4', 2, 'voucher',     1,  38.00),
+        ('o5', 1, 'debit_card',  1, 330.00);
+
+    INSERT INTO dbo.Reviews (review_id, order_id, review_score) VALUES
+        ('r1', 'o1', 5),
+        ('r2', 'o2', 2),
+        ('r3', 'o3', 1),
+        ('r4', 'o4', 4),
+        ('r5', 'o5', 1);
+END;
+GO
+
+/*------------------------------------------------------------------------------
+  0.5 POPULATE DATE DIMENSION
+
+  Populate the calendar only when DimDate is empty.
+------------------------------------------------------------------------------*/
+
+IF NOT EXISTS (SELECT 1 FROM dbo.DimDate)
+BEGIN
+    ;WITH Dates AS (
+        SELECT CAST('2016-01-01' AS DATE) AS CalendarDate
+        UNION ALL
+        SELECT DATEADD(DAY, 1, CalendarDate)
+        FROM Dates
+        WHERE CalendarDate < '2018-12-31'
+    )
+    INSERT INTO dbo.DimDate (
+        [Date], [Year], [Month Number], [Month],
+        [Year-Month], [Quarter Number], [Quarter], MonthStart
+    )
+    SELECT
+        CalendarDate,
+        YEAR(CalendarDate),
+        MONTH(CalendarDate),
+        LEFT(DATENAME(MONTH, CalendarDate), 3),
+        CONVERT(CHAR(7), CalendarDate, 120),
+        DATEPART(QUARTER, CalendarDate),
+        CONCAT('Q', DATEPART(QUARTER, CalendarDate)),
+        DATEFROMPARTS(YEAR(CalendarDate), MONTH(CalendarDate), 1)
+    FROM Dates
+    OPTION (MAXRECURSION 0);
+END;
+GO
+
+------------------------------------------------------------------------------
+  0.6 HELPER VIEW
+------------------------------------------------------------------------------*/
+
+CREATE OR ALTER VIEW dbo.vw_OrdersEnriched
+AS
+SELECT
+    o.order_id,
+    o.customer_id,
+    o.order_status,
+    o.order_purchase_timestamp,
+    o.order_delivered_customer_date,
+    o.order_estimated_delivery_date,
+
+    DATEDIFF(
+        DAY,
+        o.order_purchase_timestamp,
+        o.order_delivered_customer_date
+    ) AS DeliveryDays,
+
+    CASE
+        WHEN o.order_delivered_customer_date > o.order_estimated_delivery_date
+        THEN DATEDIFF(
+            DAY,
+            o.order_estimated_delivery_date,
+            o.order_delivered_customer_date
+        )
+    END AS DelayDays,
+
+    CASE
+        WHEN o.order_delivered_customer_date IS NULL THEN 'Not Delivered'
+        WHEN o.order_delivered_customer_date > o.order_estimated_delivery_date THEN 'Late'
+        ELSE 'On Time'
+    END AS DeliveryStatus,
+
+    CASE
+        WHEN o.order_delivered_customer_date IS NULL THEN 'Not Delivered'
+        WHEN o.order_delivered_customer_date <= o.order_estimated_delivery_date THEN 'On Time'
+        WHEN DATEDIFF(DAY, o.order_estimated_delivery_date, o.order_delivered_customer_date) <= 3 THEN '1-3 Days'
+        WHEN DATEDIFF(DAY, o.order_estimated_delivery_date, o.order_delivered_customer_date) <= 7 THEN '4-7 Days'
+        WHEN DATEDIFF(DAY, o.order_estimated_delivery_date, o.order_delivered_customer_date) <= 14 THEN '8-14 Days'
+        ELSE '15+ Days'
+    END AS DelayBucket
+FROM dbo.Orders AS o;
+GO
+
+/*==============================================================================
+  PART 1 : DASHBOARD QUERIES
+==============================================================================*/
+
+/*------------------------------------------------------------------------------
+  PAGE 1 : OVERVIEW
+------------------------------------------------------------------------------*/
+
+-- 1.1 Card: Total Revenue
+SELECT SUM(payment_value) AS Total_Revenue
+FROM dbo.Payments;
+GO
+
+-- 1.2 Card: Total Orders
+SELECT COUNT(DISTINCT order_id) AS Total_Orders
+FROM dbo.Orders;
+GO
+
+-- 1.3 Line chart: Monthly Revenue
+SELECT
+    d.MonthStart,
+    SUM(p.payment_value) AS Total_Revenue
+FROM dbo.Payments AS p
+JOIN dbo.Orders AS o
+    ON o.order_id = p.order_id
+JOIN dbo.DimDate AS d
+    ON d.[Date] = CAST(o.order_purchase_timestamp AS DATE)
+GROUP BY d.MonthStart
+ORDER BY d.MonthStart;
+GO
+
+-- 1.4 Column chart: Orders by Year > Quarter > Month
+SELECT
+    d.[Year],
+    d.[Quarter Number],
+    d.[Month Number],
+    COUNT(DISTINCT o.order_id) AS Total_Orders
+FROM dbo.Orders AS o
+JOIN dbo.DimDate AS d
+    ON d.[Date] = CAST(o.order_purchase_timestamp AS DATE)
+GROUP BY ROLLUP (
+    d.[Year],
+    d.[Quarter Number],
+    d.[Month Number]
+)
+ORDER BY
+    d.[Year],
+    d.[Quarter Number],
+    d.[Month Number];
+GO
+
+-- 1.5 Donut chart: Payment Methods
+SELECT
+    payment_type,
+    SUM(payment_value) AS Payment_Value,
+    CAST(
+        100.0 * SUM(payment_value) / NULLIF(SUM(SUM(payment_value)) OVER (), 0)
+        AS DECIMAL(5,2)
+    ) AS Share_Percent
+FROM dbo.Payments
+GROUP BY payment_type
+ORDER BY Payment_Value DESC;
+GO
+
+-- 1.6 Bar chart: Top 10 States by Revenue
+SELECT TOP (10)
+    c.customer_state AS [State],
+    SUM(p.payment_value) AS Total_Revenue
+FROM dbo.Payments AS p
+JOIN dbo.Orders AS o
+    ON o.order_id = p.order_id
+JOIN dbo.Customers AS c
+    ON c.customer_id = o.customer_id
+GROUP BY c.customer_state
+ORDER BY Total_Revenue DESC;
+GO
+
+/*------------------------------------------------------------------------------
+  PAGE 2 : ORDERS
+------------------------------------------------------------------------------*/
+
+-- 2.1 Cards: Total Orders / Delivered Orders / Late Orders / Late Rate
+SELECT
+    COUNT(DISTINCT order_id) AS Total_Orders,
+    COUNT(DISTINCT CASE WHEN order_status = 'delivered' THEN order_id END) AS Delivered_Orders,
+    COUNT(DISTINCT CASE WHEN DeliveryStatus = 'Late' THEN order_id END) AS Late_Orders,
+    CAST(
+        100.0 * COUNT(DISTINCT CASE WHEN DeliveryStatus = 'Late' THEN order_id END)
+        / NULLIF(
+            COUNT(DISTINCT CASE WHEN order_status = 'delivered' THEN order_id END),
+            0
+        )
+        AS DECIMAL(5,2)
+    ) AS Late_Delivery_Rate_Percent
+FROM dbo.vw_OrdersEnriched;
+GO
+
+-- 2.2 Column chart: Orders per Month
+SELECT
+    d.MonthStart,
+    COUNT(DISTINCT o.order_id) AS Total_Orders
+FROM dbo.Orders AS o
+JOIN dbo.DimDate AS d
+    ON d.[Date] = CAST(o.order_purchase_timestamp AS DATE)
+GROUP BY d.MonthStart
+ORDER BY d.MonthStart;
+GO
+
+-- 2.3 Bar chart: Top 10 States by Orders
+SELECT TOP (10)
+    c.customer_state AS [State],
+    COUNT(DISTINCT o.order_id) AS Total_Orders
+FROM dbo.Orders AS o
+JOIN dbo.Customers AS c
+    ON c.customer_id = o.customer_id
+GROUP BY c.customer_state
+ORDER BY Total_Orders DESC;
+GO
+
+-- 2.4 Donut chart: Orders by Delivery Status
+SELECT
+    DeliveryStatus,
+    COUNT(DISTINCT order_id) AS Total_Orders
+FROM dbo.vw_OrdersEnriched
+GROUP BY DeliveryStatus
+ORDER BY Total_Orders DESC;
+GO
+
+/*------------------------------------------------------------------------------
+  PAGE 3 : DELIVERY
+------------------------------------------------------------------------------*/
+
+-- 3.1 Cards: Late Orders / Late Rate / Average Delivery Days / Average Delay Days
+SELECT
+    COUNT(CASE WHEN DeliveryStatus = 'Late' THEN 1 END) AS Late_Orders,
+    CAST(
+        100.0 * COUNT(CASE WHEN DeliveryStatus = 'Late' THEN 1 END)
+        / NULLIF(COUNT(CASE WHEN order_status = 'delivered' THEN 1 END), 0)
+        AS DECIMAL(5,2)
+    ) AS Late_Delivery_Rate_Percent,
+    CAST(AVG(CAST(DeliveryDays AS DECIMAL(10,2))) AS DECIMAL(10,2)) AS Avg_Delivery_Days,
+    CAST(AVG(CAST(DelayDays AS DECIMAL(10,2))) AS DECIMAL(10,2)) AS Avg_Delay_Days
+FROM dbo.vw_OrdersEnriched;
+GO
+
+-- 3.2 Line chart: Late Delivery Rate over Time
+SELECT
+    d.MonthStart,
+    CAST(
+        100.0 * COUNT(CASE WHEN v.DeliveryStatus = 'Late' THEN 1 END)
+        / NULLIF(COUNT(CASE WHEN v.order_status = 'delivered' THEN 1 END), 0)
+        AS DECIMAL(5,2)
+    ) AS Late_Delivery_Rate_Percent
+FROM dbo.vw_OrdersEnriched AS v
+JOIN dbo.DimDate AS d
+    ON d.[Date] = CAST(v.order_purchase_timestamp AS DATE)
+GROUP BY d.MonthStart
+ORDER BY d.MonthStart;
+GO
+
+-- 3.3 Bar chart: 10 States with Highest Late Delivery Rate
+SELECT TOP (10)
+    c.customer_state AS [State],
+    CAST(
+        100.0 * COUNT(CASE WHEN v.DeliveryStatus = 'Late' THEN 1 END)
+        / NULLIF(COUNT(CASE WHEN v.order_status = 'delivered' THEN 1 END), 0)
+        AS DECIMAL(5,2)
+    ) AS Late_Delivery_Rate_Percent
+FROM dbo.vw_OrdersEnriched AS v
+JOIN dbo.Customers AS c
+    ON c.customer_id = v.customer_id
+GROUP BY c.customer_state
+HAVING COUNT(CASE WHEN v.order_status = 'delivered' THEN 1 END) > 0
+ORDER BY Late_Delivery_Rate_Percent DESC;
+GO
+
+-- 3.4 Bar chart: 10 States with Longest Average Delivery
+SELECT TOP (10)
+    c.customer_state AS [State],
+    CAST(AVG(CAST(v.DeliveryDays AS DECIMAL(10,2))) AS DECIMAL(10,2)) AS Avg_Delivery_Days
+FROM dbo.vw_OrdersEnriched AS v
+JOIN dbo.Customers AS c
+    ON c.customer_id = v.customer_id
+WHERE v.DeliveryDays IS NOT NULL
+GROUP BY c.customer_state
+ORDER BY Avg_Delivery_Days DESC;
+GO
+
+-- 3.5 Column chart: Average Review Score by Delivery Status
+SELECT
+    v.DeliveryStatus,
+    CAST(AVG(CAST(r.review_score AS DECIMAL(5,2))) AS DECIMAL(5,2)) AS Avg_Review_Score
+FROM dbo.vw_OrdersEnriched AS v
+JOIN dbo.Reviews AS r
+    ON r.order_id = v.order_id
+GROUP BY v.DeliveryStatus
+ORDER BY Avg_Review_Score DESC;
+GO
+
+/*------------------------------------------------------------------------------
+  PAGE 4 : PRODUCTS & CUSTOMERS
+------------------------------------------------------------------------------*/
+
+-- 4.1 Cards: Revenue / Distinct Products Sold / Active Sellers / Average Review / Unique Customers
+SELECT
+    (SELECT SUM(payment_value) FROM dbo.Payments) AS Total_Revenue,
+    (SELECT COUNT(DISTINCT product_id) FROM dbo.OrderItems) AS Distinct_Products_Sold,
+    (SELECT COUNT(DISTINCT seller_id) FROM dbo.OrderItems) AS Active_Sellers,
+    (SELECT CAST(AVG(CAST(review_score AS DECIMAL(5,2))) AS DECIMAL(5,2))
+     FROM dbo.Reviews) AS Avg_Review_Score,
+    (SELECT COUNT(DISTINCT customer_unique_id) FROM dbo.Customers) AS Unique_Customers;
+GO
+
+-- 4.2 Bar chart: Top 10 Product Categories by Item Value
+SELECT TOP (10)
+    COALESCE(ct.product_category_name_english, 'unknown') AS Category,
+    SUM(oi.price + oi.freight_value) AS Total_Item_Value
+FROM dbo.OrderItems AS oi
+JOIN dbo.Products AS pr
+    ON pr.product_id = oi.product_id
+LEFT JOIN dbo.CategoryTranslation AS ct
+    ON ct.product_category_name = pr.Category
+GROUP BY COALESCE(ct.product_category_name_english, 'unknown')
+ORDER BY Total_Item_Value DESC;
+GO
+
+-- 4.3 Column chart: Seller States by Item Value
+SELECT TOP (10)
+    s.seller_state AS [State],
+    SUM(oi.price + oi.freight_value) AS Total_Item_Value
+FROM dbo.OrderItems AS oi
+JOIN dbo.Sellers AS s
+    ON s.seller_id = oi.seller_id
+GROUP BY s.seller_state
+ORDER BY Total_Item_Value DESC;
+GO
+
+-- 4.4 Column chart: Customer Satisfaction Distribution
+SELECT
+    review_score,
+    COUNT(*) AS Reviews_Count,
+    CAST(
+        100.0 * COUNT(*) / NULLIF(SUM(COUNT(*)) OVER (), 0)
+        AS DECIMAL(5,2)
+    ) AS Review_Percentage
+FROM dbo.Reviews
+GROUP BY review_score
+ORDER BY review_score;
+GO
+
+-- 4.5 Bar chart: Customers by State
+SELECT TOP (10)
+    customer_state AS [State],
+    COUNT(DISTINCT customer_unique_id) AS Unique_Customers
+FROM dbo.Customers
+GROUP BY customer_state
+ORDER BY Unique_Customers DESC;
+GO
+
+/*------------------------------------------------------------------------------
+  PAGE 5 : DELIVERY TOOLTIP
+------------------------------------------------------------------------------*/
+
+-- 5.1 Column chart: Orders by Delay Bucket
+SELECT
+    DelayBucket,
+    COUNT(DISTINCT order_id) AS Total_Orders
+FROM dbo.vw_OrdersEnriched
+GROUP BY DelayBucket
+ORDER BY Total_Orders DESC;
+GO
+
+-- 5.2 Slicer: State values
+SELECT DISTINCT customer_state AS [State]
+FROM dbo.Customers
+ORDER BY [State];
+GO
+
+-- 5.3 Slicer: Year values
+SELECT DISTINCT d.[Year]
+FROM dbo.DimDate AS d
+WHERE d.[Year] IN (
+    SELECT DISTINCT YEAR(order_purchase_timestamp)
+    FROM dbo.Orders
+    WHERE order_purchase_timestamp IS NOT NULL
+)
+ORDER BY d.[Year];
+GO
+
+/*==============================================================================
+  PART 2 : EXTRAS (NOT IN THE DASHBOARD)
+==============================================================================*/
+
+/*------------------------------------------------------------------------------
+  EXTRA 1 : DDL - TEST TABLES
+------------------------------------------------------------------------------*/
+
+DROP TABLE IF EXISTS dbo.Customers_test;
+DROP TABLE IF EXISTS dbo.States_test;
+GO
+
+CREATE TABLE dbo.States_test (
+    stateID   INT PRIMARY KEY,
+    stateName NVARCHAR(50)
+);
+
+CREATE TABLE dbo.Customers_test (
+    customerID   INT PRIMARY KEY,
+    customerName NVARCHAR(100) NOT NULL,
+    totalSpent   DECIMAL(18,2),
+    stateID      INT,
+    CONSTRAINT FK_Customers_test_States
+        FOREIGN KEY (stateID) REFERENCES dbo.States_test(stateID)
+);
+
+ALTER TABLE dbo.Customers_test
+ADD Email NVARCHAR(100);
+
+ALTER TABLE dbo.Customers_test
+ADD CONSTRAINT UQ_Customers_test_Name UNIQUE (customerName);
+
+ALTER TABLE dbo.Customers_test
+ADD SpentWithBonus AS (totalSpent * 1.20);
+GO
+
+/*------------------------------------------------------------------------------
+  EXTRA 2 : DML - INSERT DATA
+------------------------------------------------------------------------------*/
+
+INSERT INTO dbo.States_test (stateID, stateName) VALUES
+    (1, 'SP'),
+    (2, 'RJ'),
+    (3, 'MG');
+
+INSERT INTO dbo.Customers_test (customerID, customerName, totalSpent, stateID) VALUES
+    (1, 'Ahmed',   15000, 1),
+    (2, 'Aya',     13000, 3),
+    (3, 'Mohamed', 23000, 2);
+
+INSERT INTO dbo.Customers_test (customerID, customerName, totalSpent, stateID)
+VALUES (4, 'Asmaa', 15000, 1);
+
+INSERT INTO dbo.Customers_test (customerID, customerName, totalSpent, stateID)
+SELECT
+    100 + ROW_NUMBER() OVER (ORDER BY c.customer_id),
+    'Cust_' + c.customer_id,
+    0,
+    NULL
+FROM dbo.Customers AS c
+WHERE c.customer_id = 'c4';
+GO
+
+/*------------------------------------------------------------------------------
+  EXTRA 3 : DML - UPDATE AND DELETE
+------------------------------------------------------------------------------
+
+CREATE TABLE Customers_tes (
+    customerID INT PRIMARY KEY,
+    customerName NVARCHAR(100) NOT NULL,
+    totalSpent DECIMAL(18,2),
+    stateID INT,
+    Email NVARCHAR(100),
+    FOREIGN KEY (stateID)
+        REFERENCES dbo.States_test(stateID)
+);*/
+UPDATE dbo.Customers_tes
+SET totalSpent = 20000
+WHERE customerID = 1;
+
+UPDATE dbo.Customers_tes
+SET Email = 'Not Provided'
+WHERE Email IS NULL;
+
+UPDATE dbo.Customers_tes
+SET Email = 'Ahmed@xy.com'
+WHERE customerID = 1;
+
+UPDATE dbo.Customers_tes
+SET totalSpent = totalSpent * 1.10;
+
+DELETE FROM dbo.Customers_test
+WHERE customerID = 3;
+GO
+
+/*------------------------------------------------------------------------------
+  EXTRA 4 : TRANSACTION MANAGEMENT
+------------------------------------------------------------------------------*/
+
+BEGIN TRANSACTION;
+
+    UPDATE dbo.Payments
+    SET payment_value = 0;
+
+    SELECT SUM(payment_value) AS Revenue_Inside_Transaction
+    FROM dbo.Payments;
+
+ROLLBACK TRANSACTION;
+GO
+
+SELECT SUM(payment_value) AS Revenue_After_Rollback
+FROM dbo.Payments;
+
+SELECT * FROM dbo.Customers_test;
+SELECT * FROM dbo.States_test;
+GO
+
+/*------------------------------------------------------------------------------
+  EXTRA 5 : DQL - BASIC QUERIES, ALIASES AND CALCULATED COLUMNS
+------------------------------------------------------------------------------*/
+
+SELECT * FROM dbo.Customers;
+SELECT * FROM dbo.Orders;
+
+SELECT
+    order_id AS Order_Number,
+    order_status AS [Status]
+FROM dbo.Orders;
+
+SELECT
+    order_id,
+    price,
+    freight_value,
+    price + freight_value AS Total_Item_Value,
+    price * 0.10 AS Commission_10_Percent,
+    (price + freight_value) * 12 AS Value_x12
+FROM dbo.OrderItems;
+
+SELECT DISTINCT customer_state, customer_city
+FROM dbo.Customers;
+GO
+
+/*------------------------------------------------------------------------------
+  EXTRA 6 : DQL - FILTERING
+------------------------------------------------------------------------------*/
+
+SELECT *
+FROM dbo.OrderItems
+WHERE seller_id = 's1' OR price > 200;
+
+SELECT *
+FROM dbo.Customers
+WHERE customer_state IN ('SP', 'RJ');
+
+SELECT *
+FROM dbo.OrderItems
+WHERE price NOT BETWEEN 100 AND 250;
+
+SELECT *
+FROM dbo.Orders
+WHERE order_purchase_timestamp >= '2017-01-01'
+  AND order_purchase_timestamp <  '2018-01-01';
+
+SELECT * FROM dbo.Customers WHERE customer_city LIKE 's%';
+SELECT * FROM dbo.Customers WHERE customer_state LIKE '_P';
+
+SELECT * FROM dbo.Orders WHERE order_delivered_customer_date IS NULL;
+SELECT * FROM dbo.Products WHERE Category IS NOT NULL;
+
+SELECT
+    product_id,
+    ISNULL(Category, 'No Category') AS Category_ISNULL,
+    COALESCE(product_category_name, 'No Category') AS Category_COALESCE
+FROM dbo.Products;
+
+SELECT *
+FROM dbo.OrderItems
+WHERE seller_id = 's3'
+   OR (seller_id = 's1' AND price > 100);
+GO
+
+/*------------------------------------------------------------------------------
+  EXTRA 7 : DQL - SORTING, TOP ROWS AND PAGINATION
+------------------------------------------------------------------------------*/
+
+SELECT *
+FROM dbo.OrderItems
+ORDER BY seller_id ASC, price DESC;
+
+SELECT
+    order_id,
+    price,
+    price + freight_value AS Total_Item_Value
+FROM dbo.OrderItems
+ORDER BY 2 DESC;
+
+SELECT TOP (20) PERCENT *
+FROM dbo.OrderItems
+ORDER BY price DESC;
+
+SELECT TOP (3) WITH TIES *
+FROM dbo.OrderItems
+ORDER BY price DESC;
+
+SELECT *
+FROM dbo.OrderItems
+ORDER BY order_id DESC, order_item_id
+OFFSET 2 ROWS FETCH NEXT 2 ROWS ONLY;
+GO
+
+/*------------------------------------------------------------------------------
+  EXTRA 8 : AGGREGATES, GROUP BY AND HAVING
+------------------------------------------------------------------------------*/
+
+SELECT COUNT(DISTINCT seller_id) AS Total_Sellers
+FROM dbo.OrderItems;
+
+SELECT AVG(price) AS Avg_Price FROM dbo.OrderItems;
+SELECT MAX(price) AS Max_Price FROM dbo.OrderItems;
+SELECT MIN(price) AS Min_Price FROM dbo.OrderItems;
+SELECT SUM(price) AS Sum_Price FROM dbo.OrderItems;
+
+SELECT
+    seller_id,
+    COUNT(order_id) AS Total_Items,
+    MIN(price) AS Min_Price,
+    MAX(price) AS Max_Price
+FROM dbo.OrderItems
+GROUP BY seller_id;
+
+SELECT
+    seller_id,
+    COUNT(*) AS Total_Items
+FROM dbo.OrderItems
+GROUP BY seller_id
+HAVING COUNT(*) > 1;
+GO
+
+/*------------------------------------------------------------------------------
+  EXTRA 9 : JOINS
+------------------------------------------------------------------------------*/
+
+SELECT o.order_id, c.customer_city, c.customer_state
+FROM dbo.Orders AS o
+INNER JOIN dbo.Customers AS c
+    ON c.customer_id = o.customer_id;
+
+SELECT p.product_id, oi.order_id
+FROM dbo.Products AS p
+LEFT JOIN dbo.OrderItems AS oi
+    ON oi.product_id = p.product_id;
+
+SELECT c.customer_id, o.order_id
+FROM dbo.Orders AS o
+RIGHT JOIN dbo.Customers AS c
+    ON c.customer_id = o.customer_id;
+
+SELECT s.seller_id, oi.order_id
+FROM dbo.Sellers AS s
+FULL JOIN dbo.OrderItems AS oi
+    ON oi.seller_id = s.seller_id;
+
+SELECT sm.state_code, x.DeliveryStatus
+FROM dbo.StateMapping AS sm
+CROSS JOIN (VALUES
+    ('On Time'),
+    ('Late'),
+    ('Not Delivered')
+) AS x(DeliveryStatus);
+
+SELECT TOP (20)
+    a.customer_id AS Customer_A,
+    b.customer_id AS Customer_B,
+    a.customer_state
+FROM dbo.Customers AS a
+JOIN dbo.Customers AS b
+    ON a.customer_state = b.customer_state
+   AND a.customer_id < b.customer_id;
+
+SELECT c.customer_id, sm.state_name
+FROM dbo.Customers AS c
+LEFT JOIN dbo.StateMapping AS sm
+    ON sm.state_code = c.customer_state;
+GO
+
+/*------------------------------------------------------------------------------
+  EXTRA 10 : SUBQUERIES, CTE AND SET OPERATORS
+------------------------------------------------------------------------------*/
+
+SELECT *
+FROM dbo.OrderItems
+WHERE price > (SELECT AVG(price) FROM dbo.OrderItems);
+
+SELECT *
+FROM dbo.Customers
+WHERE customer_id IN (
+    SELECT o.customer_id
+    FROM dbo.Orders AS o
+    JOIN dbo.Reviews AS r
+        ON r.order_id = o.order_id
+    WHERE r.review_score = 1
+);
+
+SELECT *
+FROM dbo.Orders AS o
+WHERE EXISTS (
+    SELECT 1
+    FROM dbo.Payments AS p
+    WHERE p.order_id = o.order_id
+      AND p.payment_type = 'voucher'
+);
+
+;WITH CustomerRevenue AS (
+    SELECT
+        o.customer_id,
+        SUM(p.payment_value) AS Revenue
+    FROM dbo.Orders AS o
+    JOIN dbo.Payments AS p
+        ON p.order_id = o.order_id
+    GROUP BY o.customer_id
+)
+SELECT *
+FROM CustomerRevenue
+WHERE Revenue > (SELECT AVG(Revenue) FROM CustomerRevenue);
+
+SELECT customer_state AS State_Code
+FROM dbo.Customers
+UNION
+SELECT seller_state
+FROM dbo.Sellers;
+GO
+
+/*------------------------------------------------------------------------------
+  EXTRA 11 : CASE, WINDOW FUNCTIONS, DATE AND STRING FUNCTIONS
+------------------------------------------------------------------------------*/
+
+SELECT
+    order_id,
+    price,
+    CASE
+        WHEN price >= 250 THEN 'High'
+        WHEN price >= 100 THEN 'Medium'
+        ELSE 'Low'
+    END AS Price_Level
+FROM dbo.OrderItems;
+
+SELECT
+    order_id,
+    order_item_id,
+    price,
+    ROW_NUMBER() OVER (ORDER BY price DESC) AS Row_No,
+    RANK() OVER (ORDER BY price DESC) AS Rank_No,
+    DENSE_RANK() OVER (ORDER BY price DESC) AS Dense_Rank_No,
+    SUM(price) OVER (
+        ORDER BY order_id, order_item_id
+        ROWS UNBOUNDED PRECEDING
+    ) AS Running_Total
+FROM dbo.OrderItems;
+
+SELECT
+    s.seller_state,
+    s.seller_id,
+    SUM(oi.price) AS Sales,
+    RANK() OVER (
+        PARTITION BY s.seller_state
+        ORDER BY SUM(oi.price) DESC
+    ) AS Rank_In_State
+FROM dbo.OrderItems AS oi
+JOIN dbo.Sellers AS s
+    ON s.seller_id = oi.seller_id
+GROUP BY s.seller_state, s.seller_id;
+
+-- Month-over-month order change 
+;WITH Monthly AS (
+    SELECT
+        d.MonthStart,
+        COUNT(DISTINCT o.order_id) AS Total_Orders
+    FROM dbo.Orders AS o
+    JOIN dbo.DimDate AS d
+        ON d.[Date] = CAST(o.order_purchase_timestamp AS DATE)
+    GROUP BY d.MonthStart
+)
+SELECT
+    MonthStart,
+    Total_Orders,
+    Total_Orders - LAG(Total_Orders) OVER (ORDER BY MonthStart)
+        AS Change_vs_Previous_Month
+FROM Monthly
+ORDER BY MonthStart;
+
+SELECT
+    order_id,
+    YEAR(order_purchase_timestamp) AS Order_Year,
+    DATENAME(MONTH, order_purchase_timestamp) AS Order_Month,
+    DATEADD(DAY, 7, order_purchase_timestamp) AS Plus_7_Days,
+    DATEDIFF(DAY, order_purchase_timestamp, GETDATE()) AS Days_Since_Order,
+    FORMAT(order_purchase_timestamp, 'yyyy-MM') AS Year_Month
+FROM dbo.Orders;
+
+SELECT
+    customer_id,
+    UPPER(customer_city) AS City_Upper,
+    LEN(customer_city) AS City_Length,
+    LEFT(customer_city, 3) AS City_First3,
+    REPLACE(customer_city, ' ', '_') AS City_No_Spaces,
+    CONCAT(customer_city, ' - ', customer_state) AS City_State
+FROM dbo.Customers;
+GO
+
+/*------------------------------------------------------------------------------
+  EXTRA 12 : INDEX, STORED PROCEDURE AND CLEANUP
+------------------------------------------------------------------------------*/
+
+select customer_state
+from Customers
+ALTER TABLE dbo.Customers
+ALTER COLUMN customer_state CHAR(2);
+
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = 'IX_Customers_State'
+      AND object_id = OBJECT_ID('dbo.Customers')
+)
+BEGIN
+    CREATE INDEX Customers_State
+    ON dbo.Customers (customer_state);
+END;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.usp_Dashboard_KPIs
+    @Year  INT = NULL,
+    @State CHAR(2) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT
+        COUNT(DISTINCT o.order_id) AS Total_Orders,
+        COUNT(DISTINCT CASE
+            WHEN o.order_status = 'delivered' THEN o.order_id
+        END) AS Delivered_Orders,
+        (
+            SELECT SUM(p.payment_value)
+            FROM dbo.Payments AS p
+            WHERE p.order_id IN (
+                SELECT o2.order_id
+                FROM dbo.Orders AS o2
+                JOIN dbo.Customers AS c2
+                    ON c2.customer_id = o2.customer_id
+                WHERE (@Year IS NULL OR YEAR(o2.order_purchase_timestamp) = @Year)
+                  AND (@State IS NULL OR c2.customer_state = @State)
+            )
+        ) AS Total_Revenue
+    FROM dbo.Orders AS o
+    JOIN dbo.Customers AS c
+        ON c.customer_id = o.customer_id
+    WHERE (@Year IS NULL OR YEAR(o.order_purchase_timestamp) = @Year)
+      AND (@State IS NULL OR c.customer_state = @State);
+END;
+GO
+
+-- Run examples
+EXEC dbo.usp_Dashboard_KPIs;
+EXEC dbo.usp_Dashboard_KPIs @Year = 2018;
+EXEC dbo.usp_Dashboard_KPIs @Year = 2017, @State = 'SP';
+GO
+
+-- Optional cleanup commands 
+-- DROP TABLE IF EXISTS dbo.Customers_tes;
+-- DROP TABLE IF EXISTS dbo.States_tes;
