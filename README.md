@@ -120,6 +120,18 @@ Drill-through pages are also included for **State Details** and **Product Detail
 | 7 | Estimate accuracy — are estimated delivery dates correct? |
 | 8 | High revenue + high delay — which sellers need management action first? |
 
+### Dashboard Notebook (Python / Plotly)
+
+A second notebook, [`project_depi_colab.ipynb`](project_depi_colab.ipynb), rebuilds the
+**entire Power BI dashboard in Python** — every page (Overview, Orders, Delivery,
+Products & Customers, Delivery Tooltip) recreated with Plotly charts using the same
+numbering as the SQL queries (1.1–5.2). It mirrors the report structure exactly:
+**Part 0** setup (merge tables like the data-model relationships, Year/State slicer helpers),
+**Part 1** dashboard visuals, and **Part 2** extras not in the dashboard (NumPy/Pandas
+practice: filtering, missing values, groupby/agg/pivot/merge, apply with lambdas,
+string/date functions, collections, and error handling). Run it top-to-bottom in Colab
+with `DATA_FOLDER` pointing at the `data/` CSV files.
+
 ---
 
 ## Project Structure
@@ -144,6 +156,7 @@ DEPI-Final-Project/
 │   └── product_category_name_translation.csv
 ├── project depi _V05  fi.pbix       # Power BI dashboard (5 pages + tooltip & drill-through)
 ├── Pyhton.py                        # Delay prediction model + Gradio app (Colab notebook export)
+├── project_depi_colab.ipynb         # Python (Plotly) rebuild of every dashboard page + pandas/NumPy extras
 ├── Sql.txt                          # SQL Server script: setup, dashboard queries & practice extras
 └── README.md
 ```
