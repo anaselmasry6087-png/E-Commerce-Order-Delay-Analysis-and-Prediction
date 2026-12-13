@@ -104,7 +104,7 @@ Drill-through pages are also included for **State Details** and **Product Detail
 
 ## Python Model & Insights
 
-`Pyhton.py` (originally a Google Colab notebook) builds one row per delivered order, then:
+`machine_learning.py` (originally a Google Colab notebook) builds one row per delivered order, then:
 
 1. **Predicts delay risk** — a Random Forest classifier predicts `is_late` using **only information known at purchase time** (estimated delivery days, price, freight, weight, items, purchase month/weekday, same-state flag, customer/seller state, category), so the model never sees the future. Performance is evaluated with ROC-AUC, and the decision threshold is chosen by best F1 (precision–recall) since late orders are rare.
 2. **Explains the results** — a Gradio interface with two tabs: *Predict delay* (enter order details, get the late probability) and *Insights* (answers the 8 project questions below, with SHAP-based explanations and recommendations).
@@ -155,7 +155,7 @@ DEPI-Final-Project/
 │   ├── olist_geolocation_dataset.csv
 │   └── product_category_name_translation.csv
 ├── project depi _V05  fi.pbix       # Power BI dashboard (5 pages + tooltip & drill-through)
-├── Pyhton.py                        # Delay prediction model + Gradio app (Colab notebook export)
+├── machine_learning.py              # Delay prediction model + Gradio app (Colab notebook export)
 ├── project_depi_colab.ipynb         # Python (Plotly) rebuild of every dashboard page + pandas/NumPy extras
 ├── Sql.txt                          # SQL Server script: setup, dashboard queries & practice extras
 └── README.md
